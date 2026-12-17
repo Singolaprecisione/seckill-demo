@@ -275,7 +275,6 @@ mvn exec:java -Dexec.mainClass="com.seckill.SeckillTest"
   - `stock_worker`：库存 < 10% 时触发告警，建议提前结束
   - `risk_worker`：异常率 > 1% 时建议接入风控黑名单
   - `normal_worker`：维持现状
-- **与毕设一脉相承**：同样的"主管-工作者"多智能体协作模式，同样的共享状态 + 条件路由思想
 - **可无缝切换 LangGraph**：代码中已注释标注如何替换为真正的 LangGraph StateGraph
 
 ### 4. Docker Compose 一键部署
@@ -350,10 +349,3 @@ cd dashboard && python -m http.server 8088
 REM 双击运行
 stop-all.cmd
 ```
-
-## 面试讲解要点
-
-1. **为什么要加多智能体？** — 秒杀系统原来是固定 Guava 令牌桶（1000 QPS），无法根据实时负载自适应。AI 调度层让限流阈值随 QPS、库存、异常率动态调整，这是从"静态防护"到"智能防护"的升级。
-2. **为什么要加大屏？** — 原系统只有日志输出，面试官看不到运行状态。大屏把 QPS、库存、决策日志全部可视化，演示效果拉满。
-3. **为什么要 Docker？** — 证明你有 DevOps 意识，不是只能在本机跑 demo。`docker compose up` 一键起全链路，体现工程化能力。
-4. **和毕设的关系？** — 毕设验证了"主管-工作者"多智能体架构的可行性；这个项目把同一套架构迁移到秒杀风控场景，证明架构设计的可复用性。

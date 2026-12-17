@@ -132,19 +132,40 @@ public class SeckillTest {
         String redisStockStr = rs.hasNext() ? rs.next().trim() : "-1";
         int redisRemaining = Integer.parseInt(redisStockStr);
 
+        // MySQL 连接参数从环境变量读取，避免硬编码敏感信息
+        String mysqlHost = System.getenv().getOrDefault("MYSQL_HOST", "127.0.0.1");
+        String mysqlUser = System.getenv().getOrDefault("MYSQL_USER", "root");
+        String mysqlPass = System.getenv().getOrDefault("MYSQL_PASSWORD", "");
+        String mysqlPassArg = mysqlPass.isEmpty() ? "" : "-p" + mysqlPass;
+
         // 查询 MySQL 剩余库存
-        Process mysqlProc = Runtime.getRuntime().exec(
-                new String[]{"mysql", "-h", "172.29.224.1", "-u", "root", "-p123456",
-                        "seckill", "-N", "-e", "SELECT stock_count FROM seckill_goods WHERE goods_id=1"});
+        Process mysqlProc;
+        if (mysqlPassArg.isEmpty()) {
+            mysqlProc = Runtime.getRuntime().exec(
+                    new String[]{"mysql", "-h", mysqlHost, "-u", mysqlUser,
+                            "seckill", "-N", "-e", "SELECT stock_count FROM seckill_goods WHERE goods_id=1"});
+        } else {
+            mysqlProc = Runtime.getRuntime().exec(
+                    new String[]{"mysql", "-h", mysqlHost, "-u", mysqlUser, mysqlPassArg,
+                            "seckill", "-N", "-e", "SELECT stock_count FROM seckill_goods WHERE goods_id=1"});
+        }
         java.util.Scanner ms = new java.util.Scanner(mysqlProc.getInputStream()).useDelimiter("\\A");
         String mysqlStockStr = ms.hasNext() ? ms.next().trim() : "-1";
         int mysqlRemaining = Integer.parseInt(mysqlStockStr);
 
         // 查询订单数
-        Process orderProc = Runtime.getRuntime().exec(
-                new String[]{"mysql", "-h", "172.29.224.1", "-u", "root", "-p123456",
-                        "seckill", "-N", "-e",
-                        "SELECT COUNT(1) FROM order_info WHERE user_id >= 60000 AND goods_id = 1"});
+        Process orderProc;
+        if (mysqlPassArg.isEmpty()) {
+            orderProc = Runtime.getRuntime().exec(
+                    new String[]{"mysql", "-h", mysqlHost, "-u", mysqlUser,
+                            "seckill", "-N", "-e",
+                            "SELECT COUNT(1) FROM order_info WHERE user_id >= 60000 AND goods_id = 1"});
+        } else {
+            orderProc = Runtime.getRuntime().exec(
+                    new String[]{"mysql", "-h", mysqlHost, "-u", mysqlUser, mysqlPassArg,
+                            "seckill", "-N", "-e",
+                            "SELECT COUNT(1) FROM order_info WHERE user_id >= 60000 AND goods_id = 1"});
+        }
         java.util.Scanner os = new java.util.Scanner(orderProc.getInputStream()).useDelimiter("\\A");
         String orderCountStr = os.hasNext() ? os.next().trim() : "-1";
         int orderCount = Integer.parseInt(orderCountStr);
