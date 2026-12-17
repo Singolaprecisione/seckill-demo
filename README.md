@@ -214,3 +214,146 @@ mvn exec:java -Dexec.mainClass="com.seckill.SeckillTest"
 > - **数据一致性保障**：MQ 消费者失败补偿（Redis INCR 回补）+ @Transactional 事务原子性，保证最终一致性
 >
 > **技术栈**：Spring Boot 2.7 + MyBatis + MySQL 8.0 + Redis 7.0(Redisson) + RabbitMQ + Guava RateLimiter
+
+---
+
+# 🏗️ 智能秒杀运营中台（综合升级 V2.0）
+
+> **V2.0 定位**：在原有高并发交易核心之上，叠加 **AI 智能调度层** + **实时可视化运营大屏** + **Docker 一键部署**，形成「有脑 + 有腿 + 有眼睛」的全栈分布式系统。
+
+## 系统架构
+
+```
+┌────────────────────────────────────────────────────────------┐
+│            可视化运营大屏 (Vue3 + ECharts, :8088)              │
+│  QPS实时曲线 │ 库存仪表盘 │ 订单分布饼图 │ 智能体决策日志        │
+└──────────────┬───────────────────────────┬────────────────────┘
+               │ HTTP 轮询                  │ 决策展示
+┌──────────────▼──────────┐  ┌─────────────▼──────────────────┐
+│  Java Metrics API        │  │  Python AI Scheduler (:8000)  │
+│  /seckill/metrics/*      │◄─┤  主管Agent → 工作者Agent 状态机 │
+│  (SpringBoot, :8080)    │  │  自适应限流 / 风控 / 库存告警   │
+└──────────────┬──────────┘  └────────────────────────────────┘
+               │
+┌──────────────▼────────────────────────────────────────────────┐
+│            高并发交易核心 (SpringBoot, :8080)                  │
+│  Guava限流 → Redis幂等 → Redisson锁 → Redis DECR → MQ异步创单 │
+│  1000并发零超卖 │ 222 QPS │ 三层幂等防线                       │
+└──────┬──────────────┬──────────────┬───────────────────────────┘
+        │              │              │
+   ┌────▼────┐   ┌─────▼─────┐  ┌─────▼─────┐
+   │ MySQL   │   │  Redis    │  │ RabbitMQ   │
+   │  (:3306) │   │  (:6379)  │  │  (:5672)   │
+   └─────────┘   └───────────┘  └────────────┘
+```
+
+## 新增模块说明
+
+### 1. Metrics REST 接口（Java 端新增）
+
+| 接口 | 说明 |
+|------|------|
+| `GET /seckill/metrics/snapshot` | 最新一次 10 秒窗口快照（QPS/RT/库存/成功率） |
+| `GET /seckill/metrics/history` | 最近 120 条历史快照（大屏滚动曲线） |
+| `GET /seckill/metrics/dashboard` | 聚合视图：快照 + 历史 + 告警状态 |
+
+> 原 `SeckillMetrics` 组件新增 `latestSnapshot` 与 `history` 环形缓冲，每次 10 秒调度时同步写入，供 REST 接口读取。
+
+### 2. 实时可视化运营大屏（`dashboard/index.html`）
+
+- **零构建**：CDN 加载 Vue3 + ECharts，双击 `index.html` 即可打开
+- **5 个 KPI 卡片**：实时 QPS、平均 RT、成功率、剩余库存、累计请求
+- **3 张图表**：QPS/RT 双轴曲线、请求结果分布饼图、库存剩余率仪表盘
+- **智能体决策日志**：实时展示 AI 调度服务的意图分类与动作决策
+- **自动轮询**：每 3 秒刷新一次 metrics API
+
+### 3. AI 智能调度服务（`ai-scheduler/main.py`）
+
+- **主管 Agent**：综合 QPS、库存剩余率、异常率三个信号，分类意图
+- **工作者 Agent**（4 种）：
+  - `rate_worker`：QPS > 200 时收紧限流阈值，QPS < 80 时放松
+  - `stock_worker`：库存 < 10% 时触发告警，建议提前结束
+  - `risk_worker`：异常率 > 1% 时建议接入风控黑名单
+  - `normal_worker`：维持现状
+- **与毕设一脉相承**：同样的"主管-工作者"多智能体协作模式，同样的共享状态 + 条件路由思想
+- **可无缝切换 LangGraph**：代码中已注释标注如何替换为真正的 LangGraph StateGraph
+
+### 4. Docker Compose 一键部署
+
+```bash
+docker compose up -d
+```
+
+| 服务 | 端口 | 说明 |
+|------|------|------|
+| mysql | 3306 | 数据库 |
+| redis | 6379 | 缓存 + 分布式锁 |
+| rabbitmq | 5672 / 15672 | 消息队列 + 管理界面 |
+| seckill-java | 8080 | Java 交易核心 |
+| ai-scheduler | 8000 | Python AI 调度 |
+| dashboard | 8088 | Vue3 大屏 |
+
+## 快速启动（本地开发模式）
+
+### 方式一：一键脚本启动（推荐）
+
+```bat
+REM 双击运行或命令行执行
+start-all.cmd
+```
+
+脚本会自动完成：
+1. 检查 Java / Maven / Python 环境
+2. 探测 MySQL(3306) / Redis(6379) / RabbitMQ(5672) 是否可达
+3. 安装 Python AI 调度依赖
+4. 启动 Java 后端（新窗口，端口 8080）
+5. 启动 Python AI 调度（新窗口，端口 8000）
+6. 启动大屏静态服务（新窗口，端口 8088）并自动打开浏览器
+
+### 方式二：手动分步启动
+
+```bash
+# 1. 启动依赖（确保本地有 MySQL / Redis / RabbitMQ）
+# 2. 启动 Java 后端
+mvn spring-boot:run
+
+# 3. 启动 AI 调度服务
+cd ai-scheduler
+pip install -r requirements.txt
+python main.py
+
+# 4. 打开大屏
+# 直接用浏览器打开 dashboard/index.html
+# 或启动简单 HTTP 服务:
+cd dashboard && python -m http.server 8088
+# 访问 http://localhost:8088
+```
+
+### 验证服务是否正常
+
+```powershell
+# 右键 verify.ps1 -> 使用 PowerShell 运行
+.\verify.ps1
+```
+
+验证脚本会逐项检查：
+- MySQL / Redis / RabbitMQ 端口可达性
+- Java 后端 8080 端口 + Metrics API 返回数据
+- 商品列表接口返回
+- AI 调度服务 8000 端口 + 决策 API 返回
+- 大屏 8088 端口
+- 最终输出健康汇总表
+
+### 停止所有服务
+
+```bat
+REM 双击运行
+stop-all.cmd
+```
+
+## 面试讲解要点
+
+1. **为什么要加多智能体？** — 秒杀系统原来是固定 Guava 令牌桶（1000 QPS），无法根据实时负载自适应。AI 调度层让限流阈值随 QPS、库存、异常率动态调整，这是从"静态防护"到"智能防护"的升级。
+2. **为什么要加大屏？** — 原系统只有日志输出，面试官看不到运行状态。大屏把 QPS、库存、决策日志全部可视化，演示效果拉满。
+3. **为什么要 Docker？** — 证明你有 DevOps 意识，不是只能在本机跑 demo。`docker compose up` 一键起全链路，体现工程化能力。
+4. **和毕设的关系？** — 毕设验证了"主管-工作者"多智能体架构的可行性；这个项目把同一套架构迁移到秒杀风控场景，证明架构设计的可复用性。

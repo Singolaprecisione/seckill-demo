@@ -10,14 +10,23 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.PostConstruct;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
+/**
+ * 秒杀监控指标采集器。
+ * 除了打印日志外，现在维护一份可被 REST 接口查询的实时快照与历史环形缓冲区，
+ * 供 Vue3 可视化大屏与 Python AI 调度层读取。
+ */
 @Component
 @EnableScheduling
 public class SeckillMetrics {
 
     private static final Logger log = LoggerFactory.getLogger("SECKILL-MONITOR");
+
+    /** 历史快照最多保留条数（大屏滚动图表用）。 */
+    private static final int MAX_HISTORY = 120;
 
     @Autowired
     private RedissonClient redissonClient;
@@ -40,6 +49,12 @@ public class SeckillMetrics {
 
     // 初始库存（从Redis读取）
     private volatile long initialStock = -1;
+
+    /** 最近一次计算出的快照（供 /seckill/metrics 接口读取）。 */
+    private volatile java.util.Map<String, Object> latestSnapshot = new java.util.LinkedHashMap<>();
+
+    /** 历史快照环形缓冲。 */
+    private final ConcurrentLinkedDeque<java.util.Map<String, Object>> history = new ConcurrentLinkedDeque<>();
 
     @PostConstruct
     public void init() {
@@ -101,8 +116,13 @@ public class SeckillMetrics {
         long fail = stockOut + dup + busy + other;
         long exceptions = exceptionCount.sum();
 
-        if (total == 0) {
-            return;
+        // 库存查询
+        long stock = -1;
+        try {
+            RAtomicLong stockAtomic = redissonClient.getAtomicLong("seckill:stock:1");
+            stock = stockAtomic.get();
+        } catch (Exception e) {
+            log.warn("[STOCK] 库存查询失败: {}", e.getMessage());
         }
 
         // QPS (最近10秒)
@@ -112,15 +132,8 @@ public class SeckillMetrics {
         double avgRt = intervalRequests > 0 ? intervalRtSum * 1.0 / intervalRequests : 0;
         double successRate = total > 0 ? success * 100.0 / total : 0;
         double failRate = total > 0 ? fail * 100.0 / total : 0;
-
-        // 库存查询
-        long stock = -1;
-        try {
-            RAtomicLong stockAtomic = redissonClient.getAtomicLong("seckill:stock:1");
-            stock = stockAtomic.get();
-        } catch (Exception e) {
-            log.warn("[STOCK] 库存查询失败: {}", e.getMessage());
-        }
+        double stockPercent = (stock >= 0 && initialStock > 0) ? stock * 100.0 / initialStock : -1;
+        double exceptionRate = total > 0 ? exceptions * 100.0 / total : 0;
 
         log.info("========== 秒杀监控 (10秒快照) ==========");
         log.info("[QPS]      请求: {} | QPS: {} req/s", intervalRequests, String.format("%.1f", qps));
@@ -131,25 +144,42 @@ public class SeckillMetrics {
                 success, stockOut, dup, busy, other, exceptions);
         log.info("==========================================");
 
-        // === 告警规则 ===
+        // === 构建快照（供 REST 接口 + 大屏 + AI 调度层使用）===
+        java.util.Map<String, Object> snap = new java.util.LinkedHashMap<>();
+        snap.put("timestamp", System.currentTimeMillis());
+        snap.put("intervalRequests", intervalRequests);
+        snap.put("qps", round1(qps));
+        snap.put("avgRtMs", round1(avgRt));
+        snap.put("successRate", round1(successRate));
+        snap.put("failRate", round1(failRate));
+        snap.put("exceptionRate", round2(exceptionRate));
+        snap.put("stock", stock);
+        snap.put("initialStock", initialStock);
+        snap.put("stockPercent", round1(stockPercent));
+        snap.put("totalRequests", total);
+        snap.put("successRequests", success);
+        snap.put("failStockOut", stockOut);
+        snap.put("failDuplicate", dup);
+        snap.put("failBusy", busy);
+        snap.put("failOther", other);
+        snap.put("exceptionCount", exceptions);
+        latestSnapshot = snap;
 
-        // 库存低于10%
-        if (stock >= 0 && initialStock > 0) {
-            double stockPercent = stock * 100.0 / initialStock;
-            if (stockPercent < 10) {
-                log.warn("!!!! [库存告警] 库存低于10% ! 剩余:{} / 初始:{} ({}%)", stock, initialStock, String.format("%.1f", stockPercent));
-            }
-            if (stock == 0) {
-                log.warn("!!!! [库存告警] 库存已耗尽！秒杀即将结束");
-            }
+        // 写入历史环形缓冲
+        history.addLast(snap);
+        while (history.size() > MAX_HISTORY) {
+            history.pollFirst();
         }
 
-        // 异常率超过1% (当前10秒窗口)
-        if (intervalRequests > 10) {
-            double exceptionRate = exceptions * 100.0 / total;
-            if (exceptionRate > 1) {
-                log.warn("!!!! [异常告警] 异常率: {}% > 1% 阈值", String.format("%.2f", exceptionRate));
-            }
+        // === 告警规则 ===
+        if (stockPercent >= 0 && stockPercent < 10) {
+            log.warn("!!!! [库存告警] 库存低于10% ! 剩余:{} / 初始:{} ({}%)", stock, initialStock, String.format("%.1f", stockPercent));
+        }
+        if (stock == 0) {
+            log.warn("!!!! [库存告警] 库存已耗尽！秒杀即将结束");
+        }
+        if (intervalRequests > 10 && exceptionRate > 1) {
+            log.warn("!!!! [异常告警] 异常率: {}% > 1% 阈值", String.format("%.2f", exceptionRate));
         }
     }
 
@@ -165,5 +195,23 @@ public class SeckillMetrics {
             double pct = stock * 100.0 / initialStock;
             log.info("[库存快照] 剩余:{} / 初始:{} ({}%)", stock, initialStock, String.format("%.1f", pct));
         }
+    }
+
+    /** 供 REST 接口读取的最新快照。 */
+    public java.util.Map<String, Object> getLatestSnapshot() {
+        return latestSnapshot;
+    }
+
+    /** 供大屏滚动图表读取的历史快照列表（按时间正序）。 */
+    public java.util.List<java.util.Map<String, Object>> getHistory() {
+        return new java.util.ArrayList<>(history);
+    }
+
+    private static double round1(double v) {
+        return Math.round(v * 10.0) / 10.0;
+    }
+
+    private static double round2(double v) {
+        return Math.round(v * 100.0) / 100.0;
     }
 }

@@ -1,0 +1,102 @@
+# ============================================================
+#  智能秒杀运营中台 · Docker Compose 一键部署
+#
+#  架构：
+#    mysql (3306) ──┐
+#    redis (6379) ──┤
+#    rabbitmq (5672)─┼──> seckill-java (8080) ──> ai-scheduler (8000)
+#                    │                        │
+#                    └────────────────────────┴──> dashboard (静态HTML, 8088)
+#
+#  启动： docker compose up -d
+#  大屏： http://localhost:8088
+#  Java metrics: http://localhost:8080/seckill/metrics/dashboard
+#  AI 调度决策： http://localhost:8000/ai/decision
+# ============================================================
+
+version: "3.8"
+
+services:
+  # ---------- 基础设施 ----------
+  mysql:
+    image: mysql:8.0
+    container_name: seckill-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: 123456
+      MYSQL_DATABASE: seckill
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7
+    container_name: seckill-redis
+    ports:
+      - "6379:6379"
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: seckill-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "5672:5672"     # AMQP
+      - "15672:15672"   # 管理界面
+
+  # ---------- Java 秒杀交易核心 ----------
+  seckill-java:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: seckill-java
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/seckill?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: 123456
+      SPRING_REDIS_HOST: redis
+      SPRING_RABBITMQ_HOST: rabbitmq
+    ports:
+      - "8080:8080"
+
+  # ---------- Python AI 智能调度 ----------
+  ai-scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile.ai
+    container_name: seckill-ai-scheduler
+    depends_on:
+      - seckill-java
+    environment:
+      JAVA_METRICS_URL: http://seckill-java:8080/seckill/metrics/dashboard
+    ports:
+      - "8000:8000"
+
+  # ---------- Vue3 可视化大屏（静态文件）----------
+  dashboard:
+    image: nginx:alpine
+    container_name: seckill-dashboard
+    depends_on:
+      - seckill-java
+      - ai-scheduler
+    volumes:
+      - ./dashboard:/usr/share/nginx/html:ro
+    ports:
+      - "8088:80"
+
+volumes:
+  mysql-data:
